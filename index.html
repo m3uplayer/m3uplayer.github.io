@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>M3U Clean Player</title>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <style>
+        :root {
+            --bg: #121212;
+            --surface: #1e1e1e;
+            --primary: #00e676;
+            --fav: #ffca28;
+            --text: #ffffff;
+        }
+
+        body {
+            font-family: sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            margin: 0;
+            display: flex;
+            height: 100vh;
+        }
+
+        /* Sidebar con ancho fijo y limpio */
+        #sidebar {
+            width: 320px;
+            min-width: 320px;
+            background: var(--surface);
+            display: flex;
+            flex-direction: column;
+            border-right: 1px solid #333;
+        }
+
+        .header { padding: 15px; border-bottom: 1px solid #333; }
+        input {
+            width: 100%; padding: 8px; margin-bottom: 5px;
+            background: #2a2a2a; border: 1px solid #444; color: white; border-radius: 4px;
+            box-sizing: border-box;
+        }
+        .btn-group { display: flex; gap: 4px; margin-bottom: 8px; }
+        button {
+            flex: 1; padding: 8px; cursor: pointer; border: none;
+            border-radius: 4px; font-weight: bold; font-size: 12px;
+        }
+        .btn-load { background: var(--primary); }
+        .btn-save { background: #2196f3; color: white; }
+
+        #channel-list {
+            flex-grow: 1;
+            overflow-y: auto;
+            list-style: none;
+            padding: 0; margin: 0;
+        }
+
+        /* FILA DE CANAL - Corregida para espacio máximo */
+        .channel-item {
+            display: flex;
+            align-items: center;
+            padding: 8px 10px;
+            border-bottom: 1px solid #252525;
+            gap: 8px;
+        }
+        .channel-item:hover { background: #2a2a2a; }
+        .channel-item.active { background: #1b3a24; border-left: 4px solid var(--primary); }
+
+        /* Iconos fijos */
+        .btn-fav { background: none; flex: 0 0 20px; color: #444; font-size: 18px; padding: 0; }
+        .btn-fav.active { color: var(--fav); }
+
+        .channel-logo { width: 24px; height: 24px; object-fit: contain; flex-shrink: 0; background: #000; border-radius: 2px; }
+
+        /* NOMBRE DEL CANAL - Ahora sí tiene espacio */
+        .channel-name {
+            flex-grow: 1;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        .btn-del { background: none; color: #555; flex: 0 0 20px; font-size: 14px; }
+        .btn-del:hover { color: #ff5252; }
+
+        #main { flex-grow: 1; background: #000; display: flex; align-items: center; }
+        video { width: 100%; height: 100%; }
+    </style>
+</head>
+<body>
+
+<div id="sidebar">
+    <div class="header">
+        <div class="btn-group">
+            <button class="btn-load" onclick="loadUrl()">Cargar URL</button>
+            <button class="btn-save" onclick="exportM3U()">Guardar M3U</button>
+        </div>
+        <input type="text" id="url-in" placeholder="Pegar Link M3U...">
+        <input type="file" id="file-in" accept=".m3u">
+        <input type="text" id="search" placeholder="🔍 Buscar canal..." oninput="render()">
+    </div>
+    <ul id="channel-list"></ul>
+</div>
+
+<div id="main">
+    <video id="player" controls autoplay></video>
+</div>
+
+<script>
+    const player = document.getElementById('player');
+    const hls = new Hls();
+    let channels = [];
+    let curIdx = -1;
+
+    async function loadUrl() {
+        const url = document.getElementById('url-in').value;
+        if(!url) return;
+        try {
+            const res = await fetch(url);
+            const text = await res.text();
+            parse(text);
+        } catch(e) { alert("Error de CORS/Red"); }
+    }
+
+    document.getElementById('file-in').onchange = (e) => {
+        const reader = new FileReader();
+        reader.onload = (ev) => parse(ev.target.result);
+        reader.readAsText(e.target.files[0]);
+    };
+
+    function parse(text) {
+        const lines = text.split('\n');
+        channels = [];
+        for(let i=0; i<lines.length; i++) {
+            if(lines[i].includes('#EXTINF:')) {
+                const name = lines[i].split(',').pop().trim();
+                const logo = lines[i].match(/tvg-logo="([^"]+)"/)?.[1] || null;
+                const url = lines[i+1]?.trim();
+                if(url && url.startsWith('http')) {
+                    channels.push({ name, logo, url, raw: lines[i], fav: false });
+                }
+            }
+        }
+        render();
+    }
+
+    function render() {
+        const list = document.getElementById('channel-list');
+        const query = document.getElementById('search').value.toLowerCase();
+        list.innerHTML = '';
+
+        // Ordenar: favoritos arriba
+        const visible = channels
+            .map((c, i) => ({...c, id: i}))
+            .filter(c => c.name.toLowerCase().includes(query))
+            .sort((a,b) => b.fav - a.fav);
+
+        visible.forEach(c => {
+            const li = document.createElement('li');
+            li.className = `channel-item ${c.id === curIdx ? 'active' : ''}`;
+            li.innerHTML = `
+                <button class="btn-fav ${c.fav ? 'active' : ''}" onclick="toggleFav(${c.id})">★</button>
+                ${c.logo ? `<img class="channel-logo" src="${c.logo}" onerror="this.remove()">` : ''}
+                <div class="channel-name" onclick="play(${c.id})">${c.name}</div>
+                <button class="btn-del" onclick="removeCh(${c.id})">✕</button>
+            `;
+            list.appendChild(li);
+        });
+    }
+
+    function play(id) {
+        curIdx = id;
+        const url = channels[id].url;
+        if(Hls.isSupported()) {
+            hls.loadSource(url);
+            hls.attachMedia(player);
+        } else { player.src = url; }
+        render();
+    }
+
+    function toggleFav(id) { channels[id].fav = !channels[id].fav; render(); }
+
+    function removeCh(id) {
+        if(confirm("¿Eliminar?")) { channels.splice(id, 1); render(); }
+    }
+
+    function exportM3U() {
+        let txt = "#EXTM3U\n" + channels.map(c => `${c.raw}\n${c.url}`).join('\n');
+        const blob = new Blob([txt], {type: 'text/plain'});
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'lista_limpia.m3u';
+        a.click();
+    }
+
+    // Teclado
+    window.onkeydown = (e) => {
+        if(e.target.tagName === 'INPUT') return;
+        if(e.key === 'ArrowDown') play((curIdx + 1) % channels.length);
+        if(e.key === 'ArrowUp') play((curIdx - 1 + channels.length) % channels.length);
+    };
+</script>
+</body>
+</html>
